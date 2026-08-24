@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>지뢰찾기</title>
+<style>
+  :root{
+    --bg:#1b1f27; --panel:#252b36; --line:#3a4252;
+    --cell:#3d4657; --cell-hi:#4a5468; --open:#20242e;
+    --text:#e8ecf4; --dim:#8b95a8; --accent:#6aa9ff;
+    --n1:#5ea6ff; --n2:#4fd07a; --n3:#ff7b7b; --n4:#b58cff;
+    --n5:#ffb457; --n6:#4fd6d6; --n7:#e8ecf4; --n8:#8b95a8;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  body{
+    margin:0; min-height:100vh; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:16px; padding:20px;
+    background:var(--bg); color:var(--text);
+    font-family:"Segoe UI",-apple-system,"Malgun Gothic",sans-serif;
+    user-select:none;
+  }
+  h1{margin:0; font-size:22px; letter-spacing:2px; font-weight:600}
+  .levels{display:flex; gap:8px; flex-wrap:wrap; justify-content:center}
+  .levels button{
+    background:var(--panel); color:var(--dim); border:1px solid var(--line);
+    padding:7px 16px; border-radius:8px; font-size:13px; cursor:pointer;
+    font-family:inherit; transition:.15s;
+  }
+  .levels button:hover{color:var(--text); border-color:var(--accent)}
+  .levels button.on{background:var(--accent); color:#0d1117; border-color:var(--accent); font-weight:700}
+  .hud{
+    display:flex; align-items:center; gap:14px; background:var(--panel);
+    border:1px solid var(--line); border-radius:12px; padding:10px 16px;
+  }
+  .stat{display:flex; align-items:center; gap:7px; font-variant-numeric:tabular-nums;
+        font-size:19px; font-weight:700; min-width:76px}
+  .stat span{font-size:17px}
+  #reset{
+    background:var(--cell); border:1px solid var(--line); border-radius:10px;
+    width:44px; height:38px; font-size:22px; cursor:pointer; line-height:1;
+    transition:.15s;
+  }
+  #reset:hover{background:var(--cell-hi)}
+  #board{
+    display:grid; gap:2px; padding:8px; background:var(--panel);
+    border:1px solid var(--line); border-radius:12px; touch-action:manipulation;
+  }
+  .c{
+    width:30px; height:30px; background:var(--cell); border-radius:4px;
+    display:flex; align-items:center; justify-content:center;
+    font-size:16px; font-weight:800; cursor:pointer; transition:background .1s;
+  }
+  .c:hover:not(.o){background:var(--cell-hi)}
+  .c.o{background:var(--open); cursor:default}
+  .c.boom{background:#c0392b}
+  .c.wrong{background:#5c3a3a}
+  .n1{color:var(--n1)} .n2{color:var(--n2)} .n3{color:var(--n3)} .n4{color:var(--n4)}
+  .n5{color:var(--n5)} .n6{color:var(--n6)} .n7{color:var(--n7)} .n8{color:var(--n8)}
+  #msg{font-size:15px; font-weight:600; height:20px; color:var(--dim)}
+  #msg.win{color:#4fd07a} #msg.lose{color:#ff7b7b}
+  .tip{font-size:12px; color:var(--dim); text-align:center; line-height:1.7; margin:0}
+  @media (max-width:640px){ .c{width:26px; height:26px; font-size:14px} }
+</style>
+</head>
+<body>
+
+<h1>지 뢰 찾 기</h1>
+
+<div class="levels">
+  <button data-lv="easy" class="on">초급 9×9 · 10</button>
+  <button data-lv="normal">중급 16×16 · 40</button>
+  <button data-lv="hard">고급 30×16 · 99</button>
+</div>
+
+<div class="hud">
+  <div class="stat"><span>🚩</span><b id="mines">10</b></div>
+  <button id="reset" title="새 게임 (R)">🙂</button>
+  <div class="stat"><span>⏱</span><b id="time">000</b></div>
+</div>
+
+<div id="board"></div>
+<div id="msg">첫 칸은 항상 안전합니다</div>
+<p class="tip">
+  좌클릭 : 열기 &nbsp;·&nbsp; 우클릭 : 깃발 → 물음표 → 해제 &nbsp;·&nbsp; 열린 숫자 클릭 : 주변 자동 열기<br>
+  모바일 : 탭 = 열기, 길게 누르기 = 깃발 &nbsp;·&nbsp; R = 새 게임
+</p>
+
+<script>
+const LEVELS = {
+  easy:   { w:9,  h:9,  m:10 },
+  normal: { w:16, h:16, m:40 },
+  hard:   { w:30, h:16, m:99 }
+};
+
+const boardEl = document.getElementById('board');
+const mineEl  = document.getElementById('mines');
+const timeEl  = document.getElementById('time');
+const msgEl   = document.getElementById('msg');
+const resetEl = document.getElementById('reset');
+
+let level = 'easy';
+let W, H, M;
+let mine, open, mark;      // mark: 0 없음 / 1 깃발 / 2 물음표
+let cells;
+let started, over, openCnt, flagCnt;
+let timer = null, sec = 0;
+
+function idx(x, y){ return y * W + x; }
+function inside(x, y){ return x >= 0 && x < W && y >= 0 && y < H; }
+
+function neighbors(i){
+  const x = i % W, y = (i / W) | 0, out = [];
+  for (let dy = -1; dy <= 1; dy++){
+    for (let dx = -1; dx <= 1; dx++){
+      if (dx === 0 && dy === 0) continue;
+      const nx = x + dx, ny = y + dy;
+      if (inside(nx, ny)) out.push(idx(nx, ny));
+    }
+  }
+  return out;
+}
+
+function countAround(i){
+  let s = 0;
+  for (const n of neighbors(i)) if (mine[n]) s++;
+  return s;
+}
+
+function init(){
+  const cfg = LEVELS[level];
+  W = cfg.w; H = cfg.h; M = cfg.m;
+  const n = W * H;
+  mine = new Array(n).fill(false);
+  open = new Array(n).fill(false);
+  mark = new Array(n).fill(0);
+  started = false; over = false;
+  openCnt = 0; flagCnt = 0;
+  sec = 0;
+  stopTimer();
+  timeEl.textContent = '000';
+  mineEl.textContent = M;
+  resetEl.textContent = '🙂';
+  msgEl.textContent = '첫 칸은 항상 안전합니다';
+  msgEl.className = '';
+
+  boardEl.style.gridTemplateColumns = 'repeat(' + W + ', 1fr)';
+  boardEl.innerHTML = '';
+  cells = [];
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < n; i++){
+    const d = document.createElement('div');
+    d.className = 'c';
+    d.dataset.i = i;
+    cells.push(d);
+    frag.appendChild(d);
+  }
+  boardEl.appendChild(frag);
+}
+
+// 첫 클릭 칸과 그 주변을 제외하고 지뢰를 배치 → 첫 수는 항상 안전
+function place(safe){
+  const ban = new Set([safe].concat(neighbors(safe)));
+  const pool = [];
+  for (let i = 0; i < W * H; i++) if (!ban.has(i)) pool.push(i);
+  for (let i = pool.length - 1; i > 0; i--){
+    const j = (Math.random() * (i + 1)) | 0;
+    const t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+  }
+  for (let k = 0; k < M && k < pool.length; k++) mine[pool[k]] = true;
+}
+
+function startTimer(){
+  timer = setInterval(function(){
+    sec++;
+    timeEl.textContent = String(Math.min(sec, 999)).padStart(3, '0');
+  }, 1000);
+}
+function stopTimer(){ if (timer){ clearInterval(timer); timer = null; } }
+
+function reveal(start){
+  const stack = [start];
+  while (stack.length){
+    const i = stack.pop();
+    if (open[i] || mark[i] === 1) continue;
+    open[i] = true;
+    openCnt++;
+    const c = cells[i];
+    c.className = 'c o';
+    c.textContent = '';
+    const k = countAround(i);
+    if (k > 0){
+      c.className = 'c o n' + k;
+      c.textContent = k;
+    } else {
+      for (const nb of neighbors(i)) if (!open[nb]) stack.push(nb);
+    }
+  }
+}
+
+function boom(hit){
+  over = true;
+  stopTimer();
+  resetEl.textContent = '😵';
+  msgEl.textContent = '💥 지뢰를 밟았습니다!';
+  msgEl.className = 'lose';
+  for (let i = 0; i < W * H; i++){
+    if (mine[i] && mark[i] !== 1){
+      cells[i].classList.add('o');
+      cells[i].textContent = '💣';
+    } else if (!mine[i] && mark[i] === 1){
+      cells[i].classList.add('wrong');
+      cells[i].textContent = '❌';
+    }
+  }
+  cells[hit].className = 'c boom';
+  cells[hit].textContent = '💥';
+}
+
+function checkWin(){
+  if (over || openCnt !== W * H - M) return;
+  over = true;
+  stopTimer();
+  resetEl.textContent = '😎';
+  msgEl.textContent = '🎉 클리어! ' + sec + '초';
+  msgEl.className = 'win';
+  for (let i = 0; i < W * H; i++){
+    if (mine[i] && mark[i] !== 1){
+      mark[i] = 1;
+      cells[i].textContent = '🚩';
+    }
+  }
+  flagCnt = M;
+  mineEl.textContent = 0;
+}
+
+function dig(i){
+  if (over || open[i] || mark[i] === 1) return;
+  if (!started){
+    started = true;
+    place(i);
+    startTimer();
+    msgEl.textContent = '';
+  }
+  if (mine[i]){ boom(i); return; }
+  reveal(i);
+  checkWin();
+}
+
+function flag(i){
+  if (over || open[i]) return;
+  mark[i] = (mark[i] + 1) % 3;
+  const c = cells[i];
+  if (mark[i] === 1){ c.textContent = '🚩'; flagCnt++; }
+  else if (mark[i] === 2){ c.textContent = '❓'; flagCnt--; }
+  else { c.textContent = ''; }
+  mineEl.textContent = M - flagCnt;
+}
+
+// 열린 숫자 칸: 인접 깃발 수가 숫자와 같으면 나머지 주변을 한 번에 오픈
+function chord(i){
+  if (over || !open[i]) return;
+  const k = countAround(i);
+  if (k === 0) return;
+  const ns = neighbors(i);
+  let f = 0;
+  for (const n of ns) if (mark[n] === 1) f++;
+  if (f !== k) return;
+  for (const n of ns){
+    if (!open[n] && mark[n] !== 1){
+      if (mine[n]){ boom(n); return; }
+      reveal(n);
+    }
+  }
+  checkWin();
+}
+
+/* ---------- 입력 ---------- */
+boardEl.addEventListener('contextmenu', function(e){ e.preventDefault(); });
+
+boardEl.addEventListener('mousedown', function(e){
+  const t = e.target.closest('.c');
+  if (!t) return;
+  const i = Number(t.dataset.i);
+  if (e.button === 2) flag(i);
+  else if (e.button === 1){ e.preventDefault(); chord(i); }
+  else if (e.button === 0){ open[i] ? chord(i) : dig(i); }
+});
+
+// 모바일: 길게 누르면 깃발
+let hold = null, held = false;
+boardEl.addEventListener('touchstart', function(e){
+  const t = e.target.closest('.c');
+  if (!t) return;
+  const i = Number(t.dataset.i);
+  held = false;
+  hold = setTimeout(function(){ held = true; flag(i); }, 350);
+}, { passive:true });
+
+boardEl.addEventListener('touchend', function(e){
+  clearTimeout(hold);
+  const t = e.target.closest('.c');
+  if (!t || held) return;
+  e.preventDefault();
+  const i = Number(t.dataset.i);
+  open[i] ? chord(i) : dig(i);
+});
+
+boardEl.addEventListener('touchmove', function(){ clearTimeout(hold); }, { passive:true });
+
+resetEl.addEventListener('click', init);
+
+const lvBtns = document.querySelectorAll('.levels button');
+lvBtns.forEach(function(b){
+  b.addEventListener('click', function(){
+    lvBtns.forEach(function(x){ x.classList.remove('on'); });
+    b.classList.add('on');
+    level = b.dataset.lv;
+    init();
+  });
+});
+
+document.addEventListener('keydown', function(e){
+  if (e.key === 'r' || e.key === 'R' || e.key === 'F2') init();
+});
+
+init();
+</script>
+</body>
+</html>
